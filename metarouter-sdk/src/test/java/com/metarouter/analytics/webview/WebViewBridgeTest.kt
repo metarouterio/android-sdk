@@ -317,9 +317,11 @@ class WebViewBridgeTest {
 
         post("https://pay.uat.metarouter.com")
         post("https://PAY.metarouter.com:443")
-        // The platform's glob admits these heads; the shared matcher does not, so a
-        // page posting straight to the channel gets silence, as on iOS.
+        // The platform's glob admits this head; the shared matcher does not, so a page
+        // posting straight to the channel gets silence, as on iOS.
         post("https://my_app.metarouter.com")
+        // The platform would not inject the channel on these; they only exercise the
+        // native re-check itself (bare domain, wrong port).
         post("https://metarouter.com")
         post("https://pay.metarouter.com:8443")
 

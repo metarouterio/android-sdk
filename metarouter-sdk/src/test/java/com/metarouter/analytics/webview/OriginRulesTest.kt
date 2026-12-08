@@ -23,6 +23,8 @@ class OriginRulesTest {
             "https://*.uat.example.dev",
             "https://*.example.com:8443",
             "https://*.example.co.uk",
+            "https://*.xn--bcher-kva.de",  // punycode domain
+            "https://example.com:65535",
         )
 
         val INVALID_RULES = listOf(
@@ -42,6 +44,11 @@ class OriginRulesTest {
             "ftp://*.example.com",
             "https://www.example.com/",
             "www.example.com",
+            "https://*.example.com:0443",   // leading-zero port: would never match
+            "https://www.example.com:0443",
+            "https://example.com:0",
+            "https://*.bücher.de",          // non-ASCII: use punycode
+            "https://bücher.de",
         )
 
         /** (rules, origin, expected) */
@@ -69,6 +76,12 @@ class OriginRulesTest {
             Triple(listOf("https://*.example.com:8443"), "https://a.example.com:8443", true),
             Triple(listOf("https://*.example.com:8443"), "https://a.example.com", false),
             Triple(listOf("https://*.example.com:8443"), "https://a.example.com:9443", false),
+            // only whole ASCII labels stand in for `*`
+            Triple(listOf("https://*.example.com"), "https://a.example.com.", false),   // trailing dot
+            Triple(listOf("https://*.example.com"), "https://.example.com", false),     // empty head
+            Triple(listOf("https://*.example.com"), "https://a_b.example.com", false),  // underscore
+            Triple(listOf("https://*.example.com"), "https://xn--bcher-kva.example.com", true),  // punycode head
+            Triple(listOf("https://*.xn--bcher-kva.de"), "https://shop.xn--bcher-kva.de", true),
             // non-origins a page can report
             Triple(listOf("https://*.example.com"), "null", false),
             Triple(listOf("https://*.example.com"), "", false),
@@ -106,6 +119,15 @@ class OriginRulesTest {
                 listOf("https://Shop.Example.com:443", "HTTP://Example.com:80", "https://*.Example.DEV:443", "https://x.com:8443")
             )
         )
+    }
+
+    @Test
+    fun `wildcard rules normalize like exact rules`() {
+        assertEquals(
+            listOf("https://*.example.com", "http://*.example.com"),
+            OriginRules.normalize(listOf("HTTPS://*.EXAMPLE.COM:443", "HTTP://*.Example.com:80"))
+        )
+        assertTrue(OriginRules.matches("https://a.example.com", OriginRules.normalize(listOf("HTTPS://*.EXAMPLE.COM:443"))))
     }
 
     @Test
