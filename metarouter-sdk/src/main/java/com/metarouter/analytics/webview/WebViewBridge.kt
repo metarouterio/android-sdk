@@ -1,5 +1,6 @@
 package com.metarouter.analytics.webview
 
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
@@ -21,13 +22,6 @@ import java.util.WeakHashMap
  * why hosts must attach before loadUrl.
  */
 internal object WebViewBridge {
-
-    // Origin rules must be scheme://host[:port] — anything else (paths, trailing
-    // slashes, wildcards) either throws IllegalArgumentException inside the platform
-    // API or silently never matches in the wrapper's exact-origin check. The host
-    // alternation carries bracketed IPv6 literals so http://[::1]:3000 reaches the
-    // loopback check below instead of being rejected as a malformed rule.
-    private val ORIGIN_RULE = Regex("^https?://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:]+\\])(:\\d+)?$")
 
     // The platform has no API to remove a WebMessageListener, so a second attach on
     // the same WebView would throw on the duplicate JS object name. Weak keys: a
@@ -52,22 +46,30 @@ internal object WebViewBridge {
             Logger.warn("attachWebView called with no allowed origins — ignoring.")
             return false
         }
-        val invalid = allowedOrigins.filterNot { ORIGIN_RULE.matches(it) }
+        // Normalize BEFORE validating: the patterns are case-sensitive, and the
+        // wrapper's page-side check compares canonical strings — everything
+        // downstream (platform, wrapper, logs) reasons about one list.
+        val origins = OriginRules.normalize(allowedOrigins)
+        // A rule outside both patterns (paths, trailing slashes, a bare or non-leading
+        // wildcard) either throws IllegalArgumentException inside the platform API or
+        // silently never matches in the wrapper's page-side check.
+        val invalid = origins.filterNot { OriginRules.isValid(it) }
         if (invalid.isNotEmpty()) {
-            // Origin scoping is the bridge's security boundary; a wildcard would let
-            // any page loaded in this WebView (ads, redirects, hijacked navigation)
-            // inject events into the native queue.
+            // Origin scoping is the bridge's security boundary; a bare wildcard would
+            // let any page loaded in this WebView (ads, redirects, hijacked
+            // navigation) inject events into the native queue. One bad rule rejects
+            // the whole attach rather than silently bridging a narrower allowlist
+            // than intended.
             Logger.warn(
                 "attachWebView rejects invalid origin rules $invalid — " +
-                    "use explicit scheme://host[:port] origins."
+                    "use scheme://host[:port] or scheme://*.domain[:port] origins."
             )
             return false
         }
-        val insecure = allowedOrigins.filter { origin ->
-            // Origins here already matched the rule pattern, so the host group is
-            // always extractable.
-            origin.startsWith("http://") &&
-                !LoopbackHost.isLoopback(ORIGIN_RULE.matchEntire(origin)!!.groupValues[1])
+        val insecure = origins.filter { origin ->
+            // Origins here already passed the rule patterns, so the host is always
+            // extractable; a wildcard rule is checked by its domain.
+            origin.startsWith("http://") && !LoopbackHost.isLoopback(OriginRules.host(origin)!!)
         }
         if (insecure.isNotEmpty()) {
             // A cleartext origin is spoofable in transit, and the platform's origin
@@ -94,8 +96,8 @@ internal object WebViewBridge {
 
         runOnMainThread {
             try {
-                register(webView, allowedOrigins, processor)
-                Logger.log("WebView bridge attached (origins=$allowedOrigins)")
+                register(webView, origins, processor)
+                Logger.log("WebView bridge attached (origins=$origins)")
             } catch (e: Exception) {
                 // A platform rejection must not crash the host app (or abort a proxy
                 // bind replay) — the failure mode is no webview capture, logged.
@@ -117,7 +119,18 @@ internal object WebViewBridge {
             webView,
             BridgeWrapperScript.NATIVE_CHANNEL_NAME,
             originSet
-        ) { _, message, _, _, replyProxy ->
+        ) { _, message, sourceOrigin, _, replyProxy ->
+            // The platform's rule matching is a glob (Chromium's MatchPattern), looser
+            // than ours: `*.example.com` admits a head like `my_app` that the shared
+            // matcher rejects. The wrapper never defines the bridge on such a page, but
+            // the platform still injects the channel object, so a page could post to it
+            // directly. Re-check with the shared matcher so native accepts exactly what
+            // iOS and React Native do. Silence, not an error reply: no oracle.
+            val origin = originString(sourceOrigin)
+            if (!OriginRules.matches(origin, allowedOrigins)) {
+                Logger.log("WebView bridge dropped message from non-allowlisted origin $origin")
+                return@addWebMessageListener
+            }
             // Runs on the UI thread. The pipeline is cheap by design — bounded parse,
             // map lookup, non-blocking channel send — so no dispatch hop is needed
             // before acking.
@@ -133,6 +146,22 @@ internal object WebViewBridge {
             BridgeWrapperScript.build(allowedOrigins),
             originSet
         )
+    }
+
+    /**
+     * Canonical origin of a message's source frame, in the form the rules are
+     * normalized to: lowercase, default port omitted, IPv6 literal bracketed.
+     */
+    internal fun originString(source: Uri): String {
+        // Split the authority by hand: Uri.getHost() is unreliable for bracketed IPv6
+        // literals across implementations (Robolectric returns "[").
+        val scheme = source.scheme?.lowercase() ?: return "null"
+        val authority = source.encodedAuthority?.lowercase()?.substringAfterLast('@') ?: return "null"
+        val hostEnd = if (authority.startsWith("[")) authority.indexOf(']') + 1 else authority.indexOf(':')
+        val host = if (hostEnd <= 0) authority else authority.substring(0, hostEnd)
+        val port = authority.substring(host.length).removePrefix(":")
+        val defaultPort = (scheme == "https" && port == "443") || (scheme == "http" && port == "80")
+        return if (port.isEmpty() || defaultPort) "$scheme://$host" else "$scheme://$host:$port"
     }
 
     private fun runOnMainThread(block: () -> Unit) {

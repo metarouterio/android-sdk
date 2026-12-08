@@ -248,14 +248,16 @@ interface AnalyticsInterface {
      * discovers webviews on its own: the host owns the WebView, this call is the
      * explicit hand-off.
      *
-     * Origins must be explicit (`https://host[:port]`); the wildcard `"*"` is rejected,
-     * since origin scoping is what keeps arbitrary pages from injecting events into the
-     * native queue. On devices whose WebView provider lacks the required features the
+     * Origins are exact (`https://host[:port]`) or subdomain wildcards (the scheme,
+     * then `*.domain[:port]`, matching subdomains at any depth but not the bare
+     * domain). A bare `"*"`, `www.*`, or `*.com` is rejected, since origin scoping is what
+     * keeps arbitrary pages from injecting events into the native queue; one invalid
+     * rule makes the whole call be ignored with a warning. On devices whose WebView provider lacks the required features the
      * bridge logs a warning and captures nothing — it never falls back to an unscoped
      * mechanism.
      *
      * @param webView The host-owned WebView to bridge
-     * @param allowedOrigins Explicit page origins allowed to produce events
+     * @param allowedOrigins Page origin rules allowed to produce events
      */
     fun attachWebView(webView: WebView, allowedOrigins: List<String>) {
         InterfaceDefaults.warnNotImplemented(this, "attachWebView")
