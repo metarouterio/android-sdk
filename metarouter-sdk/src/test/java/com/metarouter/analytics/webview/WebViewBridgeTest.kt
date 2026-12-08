@@ -116,8 +116,59 @@ class WebViewBridgeTest {
         assertFalse(WebViewBridge.attach(webView, listOf("https://x.com/"), processor))
         assertFalse(WebViewBridge.attach(webView, listOf("https://x.com/path"), processor))
         assertFalse(WebViewBridge.attach(webView, listOf("x.com"), processor))
-        assertFalse(WebViewBridge.attach(webView, listOf("https://*.x.com"), processor))
+        assertFalse(WebViewBridge.attach(webView, listOf("https://www.*"), processor))
+        assertFalse(WebViewBridge.attach(webView, listOf("https://*.com"), processor))
         verify(exactly = 0) { WebViewCompat.addWebMessageListener(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `attach accepts subdomain wildcard rules and hands the platform the normalized set`() {
+        featuresSupported(true)
+        every { WebViewCompat.addWebMessageListener(any(), any(), any(), any()) } returns Unit
+        val script = slot<String>()
+        every { WebViewCompat.addDocumentStartJavaScript(any(), capture(script), any()) } returns mockk()
+
+        assertTrue(
+            WebViewBridge.attach(
+                webView,
+                listOf("https://www.example.com", "https://*.example.com", "https://*.Example.DEV:443"),
+                processor
+            )
+        )
+
+        // Normalized like exact rules: lowercased, default port dropped — the platform
+        // and the wrapper's page-side check see the same list.
+        val expected = setOf("https://www.example.com", "https://*.example.com", "https://*.example.dev")
+        verify(exactly = 1) {
+            WebViewCompat.addWebMessageListener(webView, any(), expected, any())
+        }
+        verify(exactly = 1) { WebViewCompat.addDocumentStartJavaScript(webView, any(), expected) }
+        assertTrue(script.captured.contains("""["https://www.example.com","https://*.example.com","https://*.example.dev"]"""))
+    }
+
+    @Test
+    fun `one invalid rule rejects the whole attach even alongside valid wildcards`() {
+        featuresSupported(true)
+
+        // Strict by design: bridging a narrower allowlist than the host wrote would
+        // fail silently on exactly the pages the bad rule was meant to cover.
+        assertFalse(WebViewBridge.attach(webView, listOf("https://*.example.com", "https://www.*"), processor))
+        verify(exactly = 0) { WebViewCompat.addWebMessageListener(any(), any(), any(), any()) }
+        verify(exactly = 0) { WebViewCompat.addDocumentStartJavaScript(any(), any(), any()) }
+    }
+
+    @Test
+    fun `case and default-port variants are normalized before reaching the platform`() {
+        featuresSupported(true)
+        every { WebViewCompat.addWebMessageListener(any(), any(), any(), any()) } returns Unit
+        every { WebViewCompat.addDocumentStartJavaScript(any(), any(), any()) } returns mockk()
+
+        // Before normalization the platform canonicalized this rule but the wrapper's
+        // exact string check never matched, so the bridge was silently inert.
+        assertTrue(WebViewBridge.attach(webView, listOf("HTTPS://Shop.MetaRouter.com:443"), processor))
+        verify(exactly = 1) {
+            WebViewCompat.addWebMessageListener(webView, any(), setOf("https://shop.metarouter.com"), any())
+        }
     }
 
     @Test

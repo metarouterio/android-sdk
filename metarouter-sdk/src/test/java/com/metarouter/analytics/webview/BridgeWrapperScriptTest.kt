@@ -27,7 +27,8 @@ class BridgeWrapperScriptTest {
         assertTrue(
             script.contains("""var ALLOWED_ORIGINS = ["https://www.metarouter.com","https://booking.metarouter.com"];""")
         )
-        assertTrue(script.contains("ALLOWED_ORIGINS.indexOf(location.origin) === -1"))
+        assertTrue(script.contains("if (!originAllowed(ALLOWED_ORIGINS, location.origin)) { return; }"))
+        assertTrue(script.contains("var originAllowed = function(rules, origin) {"))
     }
 
     @Test

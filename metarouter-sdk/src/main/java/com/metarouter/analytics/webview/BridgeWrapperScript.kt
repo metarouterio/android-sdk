@@ -13,8 +13,9 @@ import kotlinx.serialization.json.JsonPrimitive
  * `messageId` must be minted here, on the producer side: an ID assigned at receipt
  * would give two deliveries of the same message two different IDs, defeating dedup.
  *
- * - The wrapper self-checks `location.origin` against the allowlist and defines nothing
- *   on non-allowlisted pages (defense in depth — the platform APIs are scoped too).
+ * - The wrapper self-checks `location.origin` against the allowlist (exact and `*.`
+ *   subdomain rules, via [OriginRules.JS_MATCHER]) and defines nothing on
+ *   non-allowlisted pages (defense in depth — the platform APIs are scoped too).
  * - `properties` may be an object or a JSON string (parsed by the wrapper). A string
  *   that fails to parse is forwarded as-is so the native validator rejects it with
  *   `malformed_payload` and the producer gets an error reply rather than silence.
@@ -45,12 +46,15 @@ internal object BridgeWrapperScript {
             "bridgeObjectName must be a valid JS identifier"
         }
         val originsJsArray = JsonArray(allowedOrigins.map { JsonPrimitive(it) }).toString()
+        // Re-indented to this template's depth so trimIndent below still strips it.
+        val matcher = OriginRules.JS_MATCHER.replace("\n", "\n              ")
 
         return """
             (function() {
               'use strict';
               var ALLOWED_ORIGINS = $originsJsArray;
-              if (ALLOWED_ORIGINS.indexOf(location.origin) === -1) { return; }
+              var originAllowed = $matcher;
+              if (!originAllowed(ALLOWED_ORIGINS, location.origin)) { return; }
               if (window.$bridgeObjectName) { return; }
 
               function uuidv4() {

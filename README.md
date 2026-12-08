@@ -247,7 +247,7 @@ The analytics client provides the following methods:
 - `getSessionId(): String?` (suspend): The current analytics session id, or `null` before the first event of the process. Never suspends for initialization and never starts or extends a session. See [Session Tracking](#session-tracking)
 - `setTracing(enabled: Boolean)`: Enable or disable tracing headers on API requests. When enabled, includes a `Trace: true` header for debugging request flows
 - `recordOpenedUrl(uri: Uri, sourceApplication: String? = null)`: Buffer a deep-link URL for the next `Application Opened` event. See [Lifecycle Events](#lifecycle-events) for wiring details
-- `attachWebView(webView: WebView, allowedOrigins: List<String>)`: Capture track/page events emitted by pages inside a host-owned WebView. See [WebView Bridge](#webview-bridge) for wiring details
+- `attachWebView(webView: WebView, allowedOrigins: List<String>)`: Capture track/page events emitted by pages inside a host-owned WebView. Origins are exact (`https://www.example.com`) or subdomain wildcards (`https://*.example.com`). See [WebView Bridge](#webview-bridge) for wiring details
 - `flush()`: Flush events immediately (suspending)
 - `reset()`: **Do not call on the instance** (`analytics.reset()`): it leaves the SDK inactive for the rest of the process. Use `MetaRouter.Analytics.reset()` instead; see [Resetting Identity](#resetting-identity)
 - `MetaRouter.Analytics.reset()` / `MetaRouter.Analytics.resetAndWait()` (suspending): Tear down the client and clear identity (user, anonymous and group ids, advertising ID) and the event queue. Consent and provider context are **not** cleared; see `clearConsent()`. Call `initialize` again afterwards
@@ -998,7 +998,18 @@ analytics.attachWebView(webView, allowedOrigins = listOf("https://www.example.co
 webView.loadUrl("https://www.example.com/checkout")
 ```
 
-Origins must be explicit `scheme://host[:port]` rules — no wildcards, paths, or trailing slashes. Origin scoping is the bridge's security boundary: it is what keeps arbitrary pages (ads, redirects) loaded in the same WebView from injecting events into your event stream.
+Each origin is either an exact `scheme://host[:port]` rule or a subdomain wildcard `scheme://*.domain[:port]` — no paths or trailing slashes:
+
+```kotlin
+analytics.attachWebView(webView, allowedOrigins = listOf(
+    "https://example.com",    // the bare domain itself
+    "https://*.example.com",  // www.example.com, pay.uat.example.com, …
+))
+```
+
+A wildcard matches subdomains at any depth but never the bare domain (list it separately if pages load from it), and only on a label boundary: `https://*.example.com` does not match `https://badexample.com`. Scheme and port must match exactly, as for exact rules. A bare `*`, a `*` anywhere but the leading label (`https://www.*`), and a wildcard over a single label (`https://*.com`) are invalid. Only use a wildcard for a domain you control: the SDK does not know which multi-label suffixes are shared, so a rule like `https://*.co.uk` or `https://*.github.io` would be accepted and let unrelated sites' pages send events. If **any** rule is invalid, the whole `attachWebView` call is ignored with a warning, so nothing is bridged — check `adb logcat -s MetaRouter` for `attachWebView rejects invalid origin rules`.
+
+Origin scoping is the bridge's security boundary: it is what keeps arbitrary pages (ads, redirects) loaded in the same WebView from injecting events into your event stream.
 
 ### What the page sees
 
