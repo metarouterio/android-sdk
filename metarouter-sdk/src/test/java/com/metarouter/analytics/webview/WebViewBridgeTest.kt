@@ -1,5 +1,6 @@
 package com.metarouter.analytics.webview
 
+import android.net.Uri
 import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
@@ -255,7 +256,7 @@ class WebViewBridgeTest {
                 """{"version":1,"messageId":"m-1","type":"page","name":"page_view","properties":{}}"""
         }
 
-        listener.captured.onPostMessage(webView, message, mockk(), true, replyProxy)
+        listener.captured.onPostMessage(webView, message, Uri.parse("https://www.metarouter.com"), true, replyProxy)
 
         assertEquals(1, sink.enqueued.size)
         assertEquals("page_view", sink.enqueued[0].name)
@@ -272,7 +273,7 @@ class WebViewBridgeTest {
             every { data } returns "{not json"
         }
 
-        listener.captured.onPostMessage(webView, message, mockk(), true, replyProxy)
+        listener.captured.onPostMessage(webView, message, Uri.parse("https://www.metarouter.com"), true, replyProxy)
 
         assertEquals(0, sink.enqueued.size)
         val replySlot = slot<String>()
@@ -290,10 +291,47 @@ class WebViewBridgeTest {
             every { data } returns null
         }
 
-        listener.captured.onPostMessage(webView, message, mockk(), true, replyProxy)
+        listener.captured.onPostMessage(webView, message, Uri.parse("https://www.metarouter.com"), true, replyProxy)
 
         assertEquals(0, sink.enqueued.size)
         verify(exactly = 0) { replyProxy.postMessage(any<String>()) }
+    }
+
+    @Test
+    fun `native re-checks each message's source origin with the shared matcher`() {
+        featuresSupported(true)
+        val listener = slot<WebViewCompat.WebMessageListener>()
+        every {
+            WebViewCompat.addWebMessageListener(any(), any(), any(), capture(listener))
+        } returns Unit
+        every { WebViewCompat.addDocumentStartJavaScript(any(), any(), any()) } returns mockk()
+        WebViewBridge.attach(webView, listOf("https://*.metarouter.com"), processor)
+        val replyProxy = mockk<JavaScriptReplyProxy>(relaxed = true)
+
+        fun post(origin: String) {
+            val message = mockk<WebMessageCompat> {
+                every { data } returns """{"version":1,"messageId":"m-$origin","type":"track","name":"x"}"""
+            }
+            listener.captured.onPostMessage(webView, message, Uri.parse(origin), true, replyProxy)
+        }
+
+        post("https://pay.uat.metarouter.com")
+        post("https://PAY.metarouter.com:443")
+        // The platform's glob admits these heads; the shared matcher does not, so a
+        // page posting straight to the channel gets silence, as on iOS.
+        post("https://my_app.metarouter.com")
+        post("https://metarouter.com")
+        post("https://pay.metarouter.com:8443")
+
+        assertEquals(2, sink.enqueued.size)
+        verify(exactly = 2) { replyProxy.postMessage(any<String>()) }
+    }
+
+    @Test
+    fun `origin string is canonical`() {
+        assertEquals("https://a.example.com", WebViewBridge.originString(Uri.parse("https://A.Example.com:443")))
+        assertEquals("http://localhost:3000", WebViewBridge.originString(Uri.parse("http://localhost:3000")))
+        assertEquals("http://[::1]:3000", WebViewBridge.originString(Uri.parse("http://[::1]:3000")))
     }
 
     private fun captureListener(): CapturingSlot<WebViewCompat.WebMessageListener> {

@@ -1,5 +1,6 @@
 package com.metarouter.analytics.webview
 
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
@@ -118,7 +119,18 @@ internal object WebViewBridge {
             webView,
             BridgeWrapperScript.NATIVE_CHANNEL_NAME,
             originSet
-        ) { _, message, _, _, replyProxy ->
+        ) { _, message, sourceOrigin, _, replyProxy ->
+            // The platform's rule matching is a glob (Chromium's MatchPattern), looser
+            // than ours: `*.example.com` admits a head like `my_app` that the shared
+            // matcher rejects. The wrapper never defines the bridge on such a page, but
+            // the platform still injects the channel object, so a page could post to it
+            // directly. Re-check with the shared matcher so native accepts exactly what
+            // iOS and React Native do. Silence, not an error reply: no oracle.
+            val origin = originString(sourceOrigin)
+            if (!OriginRules.matches(origin, allowedOrigins)) {
+                Logger.log("WebView bridge dropped message from non-allowlisted origin $origin")
+                return@addWebMessageListener
+            }
             // Runs on the UI thread. The pipeline is cheap by design — bounded parse,
             // map lookup, non-blocking channel send — so no dispatch hop is needed
             // before acking.
@@ -134,6 +146,22 @@ internal object WebViewBridge {
             BridgeWrapperScript.build(allowedOrigins),
             originSet
         )
+    }
+
+    /**
+     * Canonical origin of a message's source frame, in the form the rules are
+     * normalized to: lowercase, default port omitted, IPv6 literal bracketed.
+     */
+    internal fun originString(source: Uri): String {
+        // Split the authority by hand: Uri.getHost() is unreliable for bracketed IPv6
+        // literals across implementations (Robolectric returns "[").
+        val scheme = source.scheme?.lowercase() ?: return "null"
+        val authority = source.encodedAuthority?.lowercase()?.substringAfterLast('@') ?: return "null"
+        val hostEnd = if (authority.startsWith("[")) authority.indexOf(']') + 1 else authority.indexOf(':')
+        val host = if (hostEnd <= 0) authority else authority.substring(0, hostEnd)
+        val port = authority.substring(host.length).removePrefix(":")
+        val defaultPort = (scheme == "https" && port == "443") || (scheme == "http" && port == "80")
+        return if (port.isEmpty() || defaultPort) "$scheme://$host" else "$scheme://$host:$port"
     }
 
     private fun runOnMainThread(block: () -> Unit) {
